@@ -109,148 +109,160 @@ static void AppendChunk(std::vector<uint8_t>& out, uint16_t ctype,
     out.insert(out.end(), pay.begin(), pay.end());
 }
 
-struct TempoTable {
-    uint16_t fps = 150;
-    std::vector<int32_t> ticks;
-    std::vector<int32_t> frames;
-
-    double tickToFrame(int32_t tk) const {
-        if (ticks.empty()) return 0.0;
-        for (size_t i = 0; i + 1 < ticks.size(); ++i) {
-            int32_t t0 = ticks[i];
-            int32_t t1 = ticks[i + 1];
-            if (t0 <= tk && tk <= t1 && t1 > t0) {
-                return frames[i] + (frames[i + 1] - frames[i]) *
-                                       static_cast<double>(tk - t0) /
-                                       static_cast<double>(t1 - t0);
-            }
-        }
-        return (tk <= ticks.front()) ? static_cast<double>(frames.front())
-                                     : static_cast<double>(frames.back());
-    }
-
-    int32_t frameToTick(double fr) const {
-        if (ticks.empty()) return 0;
-        for (size_t i = 0; i + 1 < ticks.size(); ++i) {
-            double f0 = static_cast<double>(frames[i]);
-            double f1 = static_cast<double>(frames[i + 1]);
-            if (f0 <= fr && fr <= f1 && f1 > f0) {
-                return static_cast<int32_t>(
-                    std::llround(ticks[i] + (ticks[i + 1] - ticks[i]) *
-                                                (fr - f0) / (f1 - f0)));
-            }
-        }
-        return (fr <= static_cast<double>(frames.front())) ? ticks.front()
-                                                           : ticks.back();
-    }
+struct TempoKnot {
+    double tick = 0.0;
+    double sec = 0.0;
 };
 
-static TempoTable BuildTempoTable(const Simfile* sim, int32_t lastNoteTick) {
-    TempoTable tbl;
-    tbl.fps = (sim->ssqFps > 0) ? sim->ssqFps : 150;
-    const double fps = static_cast<double>(tbl.fps);
+struct TempoTimeline {
+    uint16_t fps = 150;
+    double firstBpm = static_cast<double>(SIM_DEFAULT_BPM);
+    double lastBpm = static_cast<double>(SIM_DEFAULT_BPM);
+    std::vector<TempoKnot> knots;
 
-    std::vector<std::pair<int, double>> bpms;
-    for (auto it = sim->tempo->segments->begin<BpmChange>(),
-              end = sim->tempo->segments->end<BpmChange>();
-         it != end; ++it) {
-        if (it->bpm > 0.0) {
-            bpms.emplace_back(std::max(0, it->row), it->bpm);
+    explicit TempoTimeline(const Simfile* sim) {
+        fps = (sim->ssqFps > 0) ? sim->ssqFps : 150;
+
+        std::map<int, double> bpmMap;
+        for (auto it = sim->tempo->segments->begin<BpmChange>(),
+                  end = sim->tempo->segments->end<BpmChange>();
+             it != end; ++it) {
+            if (it->bpm > 0.0) {
+                bpmMap[std::max(0, it->row)] = it->bpm;
+            }
+        }
+        if (bpmMap.empty()) {
+            bpmMap[0] = static_cast<double>(SIM_DEFAULT_BPM);
+        } else if (bpmMap.begin()->first > 0) {
+            bpmMap[0] = bpmMap.begin()->second;
+        }
+
+        std::vector<std::pair<int, double>> bpms(bpmMap.begin(), bpmMap.end());
+        firstBpm = bpms.front().second;
+        lastBpm = bpms.back().second;
+
+        std::map<int, double> stops;
+        for (auto it = sim->tempo->segments->begin<Stop>(),
+                  end = sim->tempo->segments->end<Stop>();
+             it != end; ++it) {
+            if (it->seconds > 0.0) {
+                stops[std::max(0, it->row)] += it->seconds;
+            }
+        }
+
+        std::set<int> knotRows;
+        knotRows.insert(0);
+        for (const auto& b : bpms) knotRows.insert(b.first);
+        for (const auto& s : stops) knotRows.insert(s.first);
+
+        auto rowToSecNoStops = [&](int row) -> double {
+            double sec = -sim->tempo->offset;
+            for (size_t i = 0; i < bpms.size(); ++i) {
+                int r0 = bpms[i].first;
+                int r1 = (i + 1 < bpms.size()) ? bpms[i + 1].first : row;
+                if (row <= r0) break;
+                int hi = (i + 1 == bpms.size()) ? row : std::min(row, r1);
+                double beats = static_cast<double>(hi - r0) /
+                               static_cast<double>(ROWS_PER_BEAT);
+                sec += beats * (60.0 / bpms[i].second);
+            }
+            return sec;
+        };
+
+        double accStop = 0.0;
+        for (int r : knotRows) {
+            double baseSec = rowToSecNoStops(r) + accStop;
+            double tk = static_cast<double>(RowToTick(r));
+            knots.push_back({tk, baseSec});
+
+            auto sit = stops.find(r);
+            if (sit != stops.end() && sit->second > 0.0) {
+                accStop += sit->second;
+                knots.push_back({tk, baseSec + sit->second});
+            }
         }
     }
-    std::sort(bpms.begin(), bpms.end(),
-              [](const auto& a, const auto& b) { return a.first < b.first; });
-    if (bpms.empty() || bpms.front().first > 0) {
-        double initBpm = bpms.empty() ? static_cast<double>(SIM_DEFAULT_BPM)
-                                      : bpms.front().second;
-        bpms.insert(bpms.begin(), {0, initBpm});
-    }
 
-    std::map<int, double> stops;
-    for (auto it = sim->tempo->segments->begin<Stop>(),
-              end = sim->tempo->segments->end<Stop>();
-         it != end; ++it) {
-        if (it->seconds > 0.0) {
-            stops[std::max(0, it->row)] += it->seconds;
+    double tickToSec(int32_t tk) const {
+        if (knots.empty()) return 0.0;
+        const double t = static_cast<double>(tk);
+        if (t < knots.front().tick) {
+            return knots.front().sec - (knots.front().tick - t) *
+                                           (60.0 / (firstBpm * TICKS_PER_BEAT));
         }
+        for (size_t i = 0; i + 1 < knots.size(); ++i) {
+            const double t0 = knots[i].tick;
+            const double t1 = knots[i + 1].tick;
+            if (t1 > t0 && t >= t0 && t < t1) {
+                return knots[i].sec +
+                       (knots[i + 1].sec - knots[i].sec) * (t - t0) / (t1 - t0);
+            }
+        }
+        return knots.back().sec +
+               (t - knots.back().tick) * (60.0 / (lastBpm * TICKS_PER_BEAT));
     }
 
-    double lastBpm = bpms.back().second;
-    int endRow =
-        std::max(ROWS_PER_MEASURE,
-                 static_cast<int>(std::ceil(static_cast<double>(lastNoteTick) /
-                                            TICKS_PER_ROW)) +
-                     ROWS_PER_MEASURE);
-    // Ensure tempo table covers at least +3.5s past the last note.
-    int extraEndRows = static_cast<int>(
-        std::ceil(((END_DELAY_SEC + 1.0) * lastBpm / 60.0) * ROWS_PER_BEAT));
-    endRow = std::max(
-        endRow, static_cast<int>(std::ceil(static_cast<double>(lastNoteTick) /
-                                           TICKS_PER_ROW)) +
-                    extraEndRows);
-
-    // Also cover any preserved Chunk 2 event ticks.
-    for (const SsqRawChunk& raw : sim->ssqExtraChunks) {
-        if (raw.type == 2 && raw.payload.size() >= 4) {
-            uint32_t cnt = ReadU32LE(raw.payload.data());
-            if (4 + static_cast<size_t>(cnt) * 6 <= raw.payload.size()) {
-                for (uint32_t i = 0; i < cnt; ++i) {
-                    int32_t t = ReadI32LE(raw.payload.data() + 4 + i * 4);
-                    int r = static_cast<int>(
-                        std::ceil(static_cast<double>(t) / TICKS_PER_ROW));
-                    if (r > endRow) endRow = r;
+    int32_t secToTick(double sec) const {
+        if (knots.empty()) return 0;
+        if (sec <= knots.front().sec) {
+            double tk = knots.front().tick - (knots.front().sec - sec) *
+                                                 (firstBpm / 60.0) *
+                                                 TICKS_PER_BEAT;
+            return std::max<int32_t>(0, static_cast<int32_t>(std::llround(tk)));
+        }
+        for (size_t i = 0; i + 1 < knots.size(); ++i) {
+            const double s0 = knots[i].sec;
+            const double s1 = knots[i + 1].sec;
+            if (sec >= s0 && sec <= s1) {
+                if (knots[i + 1].tick == knots[i].tick) {
+                    return std::max<int32_t>(
+                        0, static_cast<int32_t>(std::llround(knots[i].tick)));
+                }
+                if (s1 > s0) {
+                    double tk =
+                        knots[i].tick + (knots[i + 1].tick - knots[i].tick) *
+                                            (sec - s0) / (s1 - s0);
+                    return std::max<int32_t>(
+                        0, static_cast<int32_t>(std::llround(tk)));
                 }
             }
         }
+        double tk = knots.back().tick + (sec - knots.back().sec) *
+                                            (lastBpm / 60.0) * TICKS_PER_BEAT;
+        return std::max<int32_t>(0, static_cast<int32_t>(std::llround(tk)));
     }
 
-    std::set<int> eventRows;
-    eventRows.insert(0);
-    eventRows.insert(endRow);
-    for (const auto& b : bpms) {
-        if (b.first >= 0 && b.first <= endRow) eventRows.insert(b.first);
-    }
-    for (const auto& s : stops) {
-        if (s.first >= 0 && s.first <= endRow) eventRows.insert(s.first);
-    }
+    void buildTempoPoints(int32_t c2EndTick, std::vector<int32_t>& outTicks,
+                          std::vector<int32_t>& outFrames) const {
+        outTicks.clear();
+        outFrames.clear();
 
-    auto rowToSecNoStops = [&](int row) -> double {
-        double sec = -sim->tempo->offset;
-        for (size_t i = 0; i < bpms.size(); ++i) {
-            int r0 = bpms[i].first;
-            int r1 = (i + 1 < bpms.size()) ? bpms[i + 1].first : row;
-            if (row <= r0) break;
-            int hi = std::min(row, r1);
-            if (i + 1 == bpms.size()) hi = row;
-            double beats = static_cast<double>(hi - r0) /
-                           static_cast<double>(ROWS_PER_BEAT);
-            sec += beats * (60.0 / bpms[i].second);
-        }
-        return sec;
-    };
+        const double fpsD = static_cast<double>(fps);
+        const int32_t endTk = std::max<int32_t>(0, c2EndTick);
 
-    double accStop = 0.0;
-    for (int r : eventRows) {
-        double baseSec = rowToSecNoStops(r) + accStop;
-        int32_t tk = RowToTick(r);
-        int32_t fr = static_cast<int32_t>(std::llround(baseSec * fps));
-        tbl.ticks.push_back(tk);
-        tbl.frames.push_back(fr);
-
-        auto sit = stops.find(r);
-        if (sit != stops.end() && sit->second > 0.0) {
-            accStop += sit->second;
-            int32_t frAfter = static_cast<int32_t>(
-                std::llround((baseSec + sit->second) * fps));
-            if (frAfter > fr) {
-                tbl.ticks.push_back(tk);
-                tbl.frames.push_back(frAfter);
+        for (const TempoKnot& k : knots) {
+            int32_t tk = static_cast<int32_t>(std::llround(k.tick));
+            if (tk >= endTk) break;
+            int32_t fr = static_cast<int32_t>(std::llround(k.sec * fpsD));
+            if (!outTicks.empty() && outTicks.back() == tk &&
+                fr <= outFrames.back()) {
+                continue;
             }
+            outTicks.push_back(tk);
+            outFrames.push_back(fr);
+        }
+
+        // Always anchor the final Chunk 1 point at Chunk 2's final 0x0402
+        // tick so gamemdx.dll (0x18011EE30) emits it before ending the merge
+        // loop and interpolates timestamps for all notes and 0x0302.
+        if (outTicks.empty() || outTicks.back() < endTk) {
+            int32_t frEnd =
+                static_cast<int32_t>(std::llround(tickToSec(endTk) * fpsD));
+            outTicks.push_back(endTk);
+            outFrames.push_back(frEnd);
         }
     }
-
-    return tbl;
-}
+};
 
 static int32_t FindFreeSplitTick(int32_t baseTick,
                                  const std::set<int32_t>& used) {
@@ -471,39 +483,76 @@ static std::vector<uint8_t> BuildStepChunk(const Chart* chart, int numCols,
     return pay;
 }
 
-static std::pair<uint16_t, std::vector<uint8_t>> BuildEventChunk(
-    const Simfile* sim, const TempoTable& tbl, int32_t lastNoteTick) {
-    double lastFrame = tbl.tickToFrame(std::max(0, lastNoteTick));
-    int32_t clearedTick =
-        tbl.frameToTick(lastFrame + CLEARED_DELAY_SEC * tbl.fps);
-    int32_t endTick = tbl.frameToTick(lastFrame + END_DELAY_SEC * tbl.fps);
+struct EventChunkResult {
+    uint16_t param = 1;
+    std::vector<uint8_t> payload;
+    int32_t endTick = 0;
+};
+
+static EventChunkResult BuildEventChunk(const Simfile* sim,
+                                        const TempoTimeline& timeline,
+                                        int32_t lastNoteTick) {
+    double lastSec = timeline.tickToSec(std::max<int32_t>(0, lastNoteTick));
+    int32_t clearedTick = timeline.secToTick(lastSec + CLEARED_DELAY_SEC);
+    int32_t endTick = timeline.secToTick(lastSec + END_DELAY_SEC);
     if (endTick <= clearedTick) endTick = clearedTick + 1024;
 
     for (const SsqRawChunk& raw : sim->ssqExtraChunks) {
         if (raw.type == 2 && raw.payload.size() >= 4) {
             uint32_t cnt = ReadU32LE(raw.payload.data());
             if (4 + static_cast<size_t>(cnt) * 6 <= raw.payload.size()) {
-                std::vector<int32_t> ticks(cnt);
-                std::vector<uint16_t> evs(cnt);
+                std::vector<std::pair<int32_t, uint16_t>> events;
+                events.reserve(cnt);
                 for (uint32_t i = 0; i < cnt; ++i) {
-                    ticks[i] = ReadI32LE(raw.payload.data() + 4 + i * 4);
-                    evs[i] =
+                    int32_t t = ReadI32LE(raw.payload.data() + 4 + i * 4);
+                    uint16_t e =
                         ReadU16LE(raw.payload.data() + 4 + cnt * 4 + i * 2);
-                    if (evs[i] == 0x0302 && clearedTick > ticks[i]) {
-                        ticks[i] = clearedTick;
-                    } else if (evs[i] == 0x0402 && endTick > ticks[i]) {
-                        ticks[i] = endTick;
+                    events.emplace_back(t, e);
+                }
+
+                int32_t maxClearedTick = -1;
+                for (auto& ev : events) {
+                    if (ev.second == 0x0302) {
+                        ev.first = std::max(ev.first, clearedTick);
+                        maxClearedTick = std::max(maxClearedTick, ev.first);
                     }
                 }
+                for (auto& ev : events) {
+                    if (ev.second == 0x0402) {
+                        ev.first = std::max(ev.first, endTick);
+                        if (maxClearedTick >= 0 && ev.first <= maxClearedTick) {
+                            ev.first = maxClearedTick + 1024;
+                        }
+                    }
+                }
+
+                std::stable_sort(events.begin(), events.end(),
+                                 [](const std::pair<int32_t, uint16_t>& a,
+                                    const std::pair<int32_t, uint16_t>& b) {
+                                     if (a.first != b.first)
+                                         return a.first < b.first;
+                                     int ea = (a.second == 0x0402) ? 1 : 0;
+                                     int eb = (b.second == 0x0402) ? 1 : 0;
+                                     return ea < eb;
+                                 });
+
                 std::vector<uint8_t> pay;
                 AppendU32LE(pay, cnt);
-                for (int32_t t : ticks) AppendI32LE(pay, t);
-                for (uint16_t e : evs) AppendU16LE(pay, e);
+                for (const auto& ev : events) AppendI32LE(pay, ev.first);
+                for (const auto& ev : events) AppendU16LE(pay, ev.second);
                 while (((8 + pay.size()) % 4) != 0) pay.push_back(0);
-                return {raw.param, pay};
+
+                EventChunkResult res;
+                res.param = raw.param;
+                res.payload = std::move(pay);
+                res.endTick = events.empty() ? endTick : events.back().first;
+                return res;
             }
         }
     }
+
+    clearedTick = std::max<int32_t>(clearedTick, 5120);
+    endTick = std::max<int32_t>(endTick, clearedTick + 1024);
 
     const int32_t evTicks[] = {0, 0, 4096, 4096, clearedTick, endTick};
     const uint16_t evCodes[] = {0x0401, 0x0102, 0x0202, 0x0502, 0x0302, 0x0402};
@@ -512,7 +561,12 @@ static std::pair<uint16_t, std::vector<uint8_t>> BuildEventChunk(
     for (int32_t t : evTicks) AppendI32LE(pay, t);
     for (uint16_t e : evCodes) AppendU16LE(pay, e);
     while (((8 + pay.size()) % 4) != 0) pay.push_back(0);
-    return {1, pay};
+
+    EventChunkResult res;
+    res.param = 1;
+    res.payload = std::move(pay);
+    res.endTick = endTick;
+    return res;
 }
 
 }  // anonymous namespace
@@ -573,19 +627,23 @@ bool SaveSsq(const Simfile* sim, bool backup) {
             skippedShockInFreeze);
     }
 
-    // Build Chunk 1 (Tempo) and Chunk 2 (Events).
-    TempoTable tbl = BuildTempoTable(sim, lastNoteTick);
-    std::vector<uint8_t> tempoPay;
-    AppendU32LE(tempoPay, static_cast<uint32_t>(tbl.ticks.size()));
-    for (int32_t t : tbl.ticks) AppendI32LE(tempoPay, t);
-    for (int32_t f : tbl.frames) AppendI32LE(tempoPay, f);
+    // Build Chunk 2 (Events) first so Chunk 1's final anchor matches 0x0402.
+    TempoTimeline timeline(sim);
+    EventChunkResult eventChunk = BuildEventChunk(sim, timeline, lastNoteTick);
 
-    auto eventChunk = BuildEventChunk(sim, tbl, lastNoteTick);
+    std::vector<int32_t> c1Ticks;
+    std::vector<int32_t> c1Frames;
+    timeline.buildTempoPoints(eventChunk.endTick, c1Ticks, c1Frames);
+
+    std::vector<uint8_t> tempoPay;
+    AppendU32LE(tempoPay, static_cast<uint32_t>(c1Ticks.size()));
+    for (int32_t t : c1Ticks) AppendI32LE(tempoPay, t);
+    for (int32_t f : c1Frames) AppendI32LE(tempoPay, f);
 
     // Serialize canonical SSQ: Chunk 1 -> Chunk 2 -> Chunk 3s -> extras -> 0.
     std::vector<uint8_t> out;
-    AppendChunk(out, 1, tbl.fps, tempoPay);
-    AppendChunk(out, 2, eventChunk.first, eventChunk.second);
+    AppendChunk(out, 1, timeline.fps, tempoPay);
+    AppendChunk(out, 2, eventChunk.param, eventChunk.payload);
     for (const auto& sc : stepChunks) {
         AppendChunk(out, 3, sc.first, sc.second);
     }
