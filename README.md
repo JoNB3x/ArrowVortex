@@ -6,7 +6,7 @@ This fork adds **native Konami DDR `.ssq` chart editing and `.xwb` audio playbac
 
 > **Ready-to-use Windows x64 builds:** Download `ArrowVortex-SSQ-win64.zip` from [GitHub Releases](https://github.com/JoNB3x/ArrowVortex/releases) — extract and run `ArrowVortex.exe`, no compilation needed.
 >
-> [![ArrowVortex DDR .ssq & .xwb Demo](https://www.youtube.com/watch?v=G4FEi86MTrk)](https://www.youtube.com/watch?v=G4FEi86MTrk)
+> [![ArrowVortex DDR .ssq & .xwb Demo](https://youtube.com)](https://www.youtube.com/watch?v=G4FEi86MTrk)
 
 
 See the [About this project](#about-this-project) section below for more information about this repository.
