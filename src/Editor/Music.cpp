@@ -49,7 +49,8 @@ enum LoadState {
 
 #define LOAD_FILTERS_COUNT 3
 static SDL_DialogFileFilter loadFilters[] = {
-    {"Audio (*.ogg, *.mp3, *.wav, *.wma, *.flac)", "ogg;mp3;wav;wma;flac"},
+    {"Audio (*.ogg, *.mp3, *.wav, *.xwb, *.wma, *.flac)",
+     "ogg;mp3;wav;xwb;wma;flac"},
     {"Video (*.mp4, *.mkv, *.avi, *.mov, *.webm, *.flv)",
      "mp4;mkv;avi;mov;webm"},
     {"All Files (*.*)", "*"}};

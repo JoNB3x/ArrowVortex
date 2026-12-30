@@ -38,6 +38,7 @@ list(APPEND SRC
 	"LoadMp3.cpp"
 	"LoadOgg.cpp"
 	"LoadWav.cpp"
+	"LoadXwb.cpp"
 	"Menubar.cpp"
 	"Minimap.cpp"
 	"Music.cpp"

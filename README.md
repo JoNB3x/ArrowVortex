@@ -30,7 +30,8 @@ Audio formats:
 - Ogg Vorbis (.ogg)
 - MPEG-1 Audio Layer III (.mp3)
 - Waveform Audio File Format (.wav)
-The program can automatically convert other formats into one of these three.
+- Konami XACT WaveBank (.xwb) — PCM and MS-ADPCM (automatically picks the full song track rather than the preview)
+The program can automatically convert other formats into Ogg Vorbis, MP3, or WAV.
 
 Simfile formats:
 
@@ -38,6 +39,7 @@ Simfile formats:
 - StepMania 5 (.ssc)
 - Dance With Intensity (.dwi)
 - osu! (.osu)
+- DanceDanceRevolution (.ssq) — native read/write with auto-audio lookup (`<stem>.xwb` / `../../sound/win/dance/<stem>.xwb`), Mines ⇄ Shock Arrows, automatic `+4`-tick Quad protection, and preservation of Chunk 2 events / extra chunks
 Loading, saving, and conversion are all supported.
 
 Game styles:

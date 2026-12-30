@@ -13,6 +13,7 @@
 namespace Vortex {
 
 static constexpr uint32_t fmtSM = FORMAT_BIT(SIM_SM);
+static constexpr uint32_t fmtSM_SSQ = FORMAT_BIT(SIM_SM) | FORMAT_BIT(SIM_SSQ);
 static constexpr uint32_t fmtSM_SSC = FORMAT_BIT(SIM_SM) | FORMAT_BIT(SIM_SSC);
 
 // ================================================================================================
@@ -147,7 +148,7 @@ static const SegmentMeta BpmChangeMeta = {sizeof(BpmChange),
                                           RGBAtoColor32(128, 26, 26, 255),
                                           SegmentMeta::RIGHT,
                                           WRAP(BpmChange),
-                                          fmtSM};
+                                          fmtSM_SSQ};
 
 // ================================================================================================
 // Stop.
@@ -188,7 +189,7 @@ static const SegmentMeta StopMeta = {sizeof(Stop),
                                      RGBAtoColor32(128, 128, 51, 255),
                                      SegmentMeta::LEFT,
                                      WRAP(Stop),
-                                     fmtSM};
+                                     fmtSM_SSQ};
 
 // ================================================================================================
 // Delay.

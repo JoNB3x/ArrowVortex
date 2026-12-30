@@ -190,6 +190,8 @@ SoundSource* LoadMP3(std::ifstream&& file, std::string& title,
                      std::string& artist);  // Defined in "load_mp3.cpp".
 SoundSource* LoadWav(std::ifstream&& file, std::string& title,
                      std::string& artist);  // Defined in "load_wav.cpp".
+SoundSource* LoadXwb(std::ifstream&& file, std::string& title,
+                     std::string& artist);  // Defined in "LoadXwb.cpp".
 
 Sound::Sound() { clear(); }
 
@@ -233,6 +235,8 @@ bool Sound::load(fs::path path, bool threaded, std::string& title,
             source = LoadMP3(std::move(file), title, artist);
         else if (ext == ".wav")
             source = LoadWav(std::move(file), title, artist);
+        else if (ext == ".xwb")
+            source = LoadXwb(std::move(file), title, artist);
         else {
             Debug::blockBegin(Debug::ERROR, "could not load audio file");
             Debug::log("file: %s\n", pathToUtf8(path).c_str());

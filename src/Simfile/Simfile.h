@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstdint>
 #include <vector>
 #include <Core/NonCopyable.h>
 
@@ -15,8 +16,16 @@ enum SimFormat {
     SIM_SSC,
     SIM_OSU,
     SIM_DWI,
+    SIM_SSQ,
 
     NUM_SIMFILE_FORMATS
+};
+
+/// Preserved raw chunk from a Konami DDR .ssq file (e.g. events, lights).
+struct SsqRawChunk {
+    uint16_t type = 0;
+    uint16_t param = 0;
+    std::vector<uint8_t> payload;
 };
 
 /// Hold data for a foreground/background change.
@@ -62,6 +71,9 @@ struct Simfile : NonCopyable {
     double previewLength = 0.0;
 
     bool isSelectable = false;
+
+    uint16_t ssqFps = 150;
+    std::vector<SsqRawChunk> ssqExtraChunks;
 };
 
 // Returns the abbreviation of the given simfile format.

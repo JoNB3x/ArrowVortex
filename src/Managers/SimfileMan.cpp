@@ -168,7 +168,7 @@ struct SimfileManImpl : public SimfileMan {
 
         // Check if we are loading a stepmania simfile.
         if (ext == ".sm" || ext == ".ssc" || ext == ".dwi" || ext == ".osu" ||
-            ext == ".osz") {
+            ext == ".osz" || ext == ".ssq") {
             if (!LoadSimfile(*mySimfile, path)) {
                 close();
                 return false;
@@ -177,7 +177,8 @@ struct SimfileManImpl : public SimfileMan {
             myBackupOnSave = true;
         }
         // Check if we are loading an audio file.
-        else if (ext == ".ogg" || ext == ".mp3" || ext == ".wav") {
+        else if (ext == ".ogg" || ext == ".mp3" || ext == ".wav" ||
+                 ext == ".xwb") {
             mySimfile->music = filename;
             mySimfile->tempo->segments->append(BpmChange(0, SIM_DEFAULT_BPM));
             loadedFromAudio = true;

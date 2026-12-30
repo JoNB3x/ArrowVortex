@@ -73,22 +73,28 @@ struct DialogEntry {
 };
 
 static SDL_DialogFileFilter loadFilters[] = {
-    {"Supported Media (*.sm, *.ssc, *.dwi, *.osu, *.ogg, *.mp3, *.wav)",
-     "sm;ssc;dwi;osu;ogg;mp3;wav"},
+    {"Supported Media (*.sm, *.ssc, *.dwi, *.osu, *.ssq, *.ogg, *.mp3, *.wav, "
+     "*.xwb)",
+     "sm;ssc;dwi;osu;ssq;ogg;mp3;wav;xwb"},
     {"Stepmania/ITG (*.sm)", "sm"},
     {"Stepmania 5 (*.ssc)", "ssc"},
     {"Dance With Intensity (*.dwi)", "dwi"},
     {"Osu!mania (*.osu)", "osu"},
+    {"DanceDanceRevolution (*.ssq)", "ssq"},
     {"Ogg Vorbis (*.ogg)", "ogg"},
     {"MP3 Audio (*.mp3)", "mp3"},
     {"Waveform (*.wav)", "wav"},
+    {"XACT WaveBank (*.xwb)", "xwb"},
     {"All Files (*.*)", "*"},
 };
 constexpr int LOAD_FILTERS_COUNT = SDL_arraysize(loadFilters);
 
 static SDL_DialogFileFilter saveFilters[] = {
-    {"Stepmania/ITG (*.sm)", "sm"}, {"Stepmania 5 (*.ssc)", "ssc"},
-    {"Osu!mania (*.osu)", "osu"},   {"Dance With Intensity (*.dwi)", "dwi"},
+    {"Stepmania/ITG (*.sm)", "sm"},
+    {"Stepmania 5 (*.ssc)", "ssc"},
+    {"Osu!mania (*.osu)", "osu"},
+    {"Dance With Intensity (*.dwi)", "dwi"},
+    {"DanceDanceRevolution (*.ssq)", "ssq"},
     {"All Files (*.*)", "*"},
 };
 
@@ -154,6 +160,7 @@ static const char* ToString(SimFormat format) {
     if (format == SIM_SSC) return "ssc";
     if (format == SIM_OSU) return "osu";
     if (format == SIM_DWI) return "dwi";
+    if (format == SIM_SSQ) return "ssq";
     return "none";
 }
 
@@ -162,6 +169,7 @@ static SimFormat ToSimFormat(const std::string& str) {
     if (str == "ssc") return SIM_SSC;
     if (str == "osu") return SIM_OSU;
     if (str == "dwi") return SIM_DWI;
+    if (str == "ssq") return SIM_SSQ;
     return SIM_NONE;
 }
 
@@ -497,9 +505,9 @@ struct EditorImpl : public Editor, public InputHandler {
 
         // Make a list of loadable extensions, from high priority to low
         // priority.
-        static const char* extList[] = {".ssc", ".sm",  ".dwi", ".osu",
-                                        ".ogg", ".mp3", ".wav"};
-        const char** extEnd = extList + (ignoreAudio ? 4 : 7);
+        static const char* extList[] = {".ssc", ".sm",  ".dwi", ".osu", ".ssq",
+                                        ".ogg", ".mp3", ".wav", ".xwb"};
+        const char** extEnd = extList + (ignoreAudio ? 5 : 9);
 
         // Check if the path is a directory.
         if (fs::is_directory(path)) {
