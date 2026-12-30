@@ -1,4 +1,4 @@
-﻿#pragma once
+#pragma once
 
 #include <Core/Core.h>
 #include <Editor/Common.h>
@@ -128,6 +128,7 @@ enum Type {
     CHART_CONVERT_ROUTINE_TO_COUPLES,
 
     CHANGE_NOTES_TO_MINES,
+    CHANGE_NOTES_TO_SHOCK_ARROWS,
     CHANGE_NOTES_TO_FAKES,
     CHANGE_NOTES_TO_LIFTS,
     CHANGE_MINES_TO_NOTES,

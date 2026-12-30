@@ -1,4 +1,4 @@
-﻿#include <Editor/Action.h>
+#include <Editor/Action.h>
 
 #include <Core/Input.h>
 
@@ -415,6 +415,10 @@ bool Action::perform(Type action) {
 
         case CHANGE_NOTES_TO_MINES: {
             gEditing->changeNotesToType(NoteType::NOTE_MINE);
+            break;
+        }
+        case CHANGE_NOTES_TO_SHOCK_ARROWS: {
+            gEditing->changeNotesToShockArrows();
             break;
         }
         case CHANGE_NOTES_TO_FAKES: {

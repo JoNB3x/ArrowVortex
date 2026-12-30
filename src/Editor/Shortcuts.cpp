@@ -1,4 +1,4 @@
-﻿#include <Editor/Shortcuts.h>
+#include <Editor/Shortcuts.h>
 
 #include <Core/Input.h>
 #include <Core/Xmr.h>
@@ -274,6 +274,7 @@ static ActionEntry actionMap[] = {
     E(CHART_CONVERT_ROUTINE_TO_COUPLES),
 
     E(CHANGE_NOTES_TO_MINES),
+    E(CHANGE_NOTES_TO_SHOCK_ARROWS),
     E(CHANGE_NOTES_TO_FAKES),
     E(CHANGE_NOTES_TO_LIFTS),
     E(CHANGE_MINES_TO_NOTES),

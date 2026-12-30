@@ -1,4 +1,4 @@
-﻿#include <Editor/Menubar.h>
+#include <Editor/Menubar.h>
 
 #include <Core/WideString.h>
 #include <Core/Utils.h>
@@ -188,6 +188,8 @@ struct MenuBarImpl : public Menubar {
         Item* hNoteConvert = newMenu();
         add(hNoteConvert, CHANGE_NOTES_TO_MINES,
             utf8ToString(u8"Notes → Mines").c_str());
+        add(hNoteConvert, CHANGE_NOTES_TO_SHOCK_ARROWS,
+            utf8ToString(u8"Notes → Shock Arrows").c_str());
         add(hNoteConvert, CHANGE_NOTES_TO_FAKES,
             utf8ToString(u8"Notes → Fakes").c_str());
         add(hNoteConvert, CHANGE_NOTES_TO_LIFTS,

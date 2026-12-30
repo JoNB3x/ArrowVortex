@@ -34,6 +34,7 @@ struct Editing : public InputHandler {
     virtual void deleteSelection() = 0;
 
     virtual void changeNotesToType(NoteType type) = 0;
+    virtual void changeNotesToShockArrows() = 0;
     virtual void changeMinesToType(NoteType type) = 0;
     virtual void changeFakesToType(NoteType type) = 0;
     virtual void changeLiftsToType(NoteType type) = 0;

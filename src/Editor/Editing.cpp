@@ -497,6 +497,86 @@ struct EditingImpl : public Editing {
         changeNoteTypeToType(NOTE_STEP_OR_HOLD, type, &descs[type]);
     }
 
+    void changeNotesToShockArrows() override {
+        if (gChart->isClosed()) return;
+
+        int numCols = gStyle->getNumCols();
+        if (numCols != 4 && numCols != 8) {
+            HudNote(
+                "Shock Arrows require a 4-panel (Single) or 8-panel (Double) "
+                "chart.");
+            return;
+        }
+
+        std::set<std::pair<int, int>> targets;
+        NoteList selected;
+        gSelection->getSelectedNotes(selected);
+        if (!selected.empty()) {
+            for (const auto& n : selected) {
+                int pad = (n.col < 4) ? 0 : 1;
+                targets.insert({n.row, pad});
+            }
+        } else if (numCols == 4) {
+            int row = gView->snapRow(gView->getCursorRow(), View::SNAP_CLOSEST);
+            targets.insert({row, 0});
+        } else {
+            HudNote("Select notes on P1 or P2 to convert to Shock Arrows.");
+            return;
+        }
+
+        NoteEdit edit;
+        int skippedInFreeze = 0;
+        for (const auto& target : targets) {
+            int row = target.first;
+            int padStart = target.second * 4;
+
+            bool overlapsFreeze = false;
+            for (const ExpandedNote *en = gNotes->begin(), *end = gNotes->end();
+                 en != end; ++en) {
+                if (static_cast<int>(en->col) >= padStart &&
+                    static_cast<int>(en->col) < padStart + 4 &&
+                    en->endrow > en->row && en->row < row &&
+                    en->endrow >= row) {
+                    overlapsFreeze = true;
+                    break;
+                }
+            }
+            if (overlapsFreeze) {
+                ++skippedInFreeze;
+                continue;
+            }
+
+            int r = row % ROWS_PER_MEASURE;
+            if (r < 0) r += ROWS_PER_MEASURE;
+            int q = std::clamp(ROWS_PER_MEASURE / std::gcd(r, ROWS_PER_MEASURE),
+                               4, ROWS_PER_MEASURE);
+
+            for (int c = padStart; c < padStart + 4; ++c) {
+                if (const ExpandedNote* existing = gNotes->getNoteAt(row, c)) {
+                    edit.rem.append(CompressNote(*existing));
+                }
+                edit.add.append({row, row, static_cast<uint32_t>(c), 0U,
+                                 NOTE_MINE, static_cast<uint32_t>(q)});
+            }
+        }
+
+        std::sort(edit.add.begin(), edit.add.end(), LessThanRowCol<Note, Note>);
+        std::sort(edit.rem.begin(), edit.rem.end(), LessThanRowCol<Note, Note>);
+
+        if (!edit.add.empty()) {
+            static const NotesMan::EditDescription desc = {
+                "Converted %1 note to Shock Arrow.",
+                "Converted %1 notes to Shock Arrows."};
+            gNotes->modify(edit, false, &desc);
+            gNotes->select(SELECT_SET, edit.add.begin(), edit.add.size(), true);
+        }
+
+        if (skippedInFreeze > 0) {
+            HudWarning("Skipped %d row(s) overlapping an active hold/freeze.",
+                       skippedInFreeze);
+        }
+    }
+
     void changeMinesToType(NoteType type) override {
         static const NotesMan::EditDescription descs[NUM_NOTE_TYPES] = {
             {"Converted %1 mine to step.", "Converted %1 mines to steps."},

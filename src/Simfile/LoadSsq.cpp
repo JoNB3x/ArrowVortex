@@ -17,12 +17,15 @@
 #include <System/File.h>
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <fstream>
 #include <numeric>
+#include <sstream>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 namespace Vortex {
@@ -462,6 +465,326 @@ static std::string FindMatchingAudio(const fs::path& ssqPath) {
     return std::string();
 }
 
+struct MusicDbEntry {
+    std::string title;
+    std::string artist;
+    int diffLv[10] = {};
+};
+
+static std::string ToLowerAscii(const std::string& s) {
+    std::string out = s;
+    for (char& ch : out) {
+        ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+    }
+    return out;
+}
+
+static bool DecompressKonamiLz77(const uint8_t* src, size_t srcLen,
+                                 size_t expectedLen, std::string& out) {
+    out.clear();
+    out.reserve(expectedLen);
+    size_t i = 0;
+    while (i < srcLen && out.size() < expectedLen) {
+        uint8_t flags = src[i++];
+        for (int bit = 0; bit < 8; ++bit) {
+            if (i >= srcLen || out.size() >= expectedLen) break;
+            if ((flags & (1U << bit)) != 0) {
+                out.push_back(static_cast<char>(src[i++]));
+            } else {
+                if (i + 1 >= srcLen) return out.size() == expectedLen;
+                uint16_t val =
+                    static_cast<uint16_t>((src[i] << 8) | src[i + 1]);
+                i += 2;
+                if (val == 0) return true;
+                size_t dist = static_cast<size_t>(val >> 4);
+                size_t len = static_cast<size_t>(val & 0x0F) + 3;
+                for (size_t k = 0; k < len && out.size() < expectedLen; ++k) {
+                    if (dist == 0 || dist > out.size()) {
+                        out.push_back('\0');
+                    } else {
+                        out.push_back(out[out.size() - dist]);
+                    }
+                }
+            }
+        }
+    }
+    return !out.empty();
+}
+
+static bool ExtractMusicDbXmlFromArc(const fs::path& arcPath,
+                                     std::string& outXml) {
+    std::ifstream file(arcPath,
+                       std::ios::in | std::ios::binary | std::ios::ate);
+    if (!file.is_open()) return false;
+    const std::streamsize fileSize = file.tellg();
+    if (fileSize < 16) return false;
+    file.seekg(0, std::ios::beg);
+
+    std::vector<uint8_t> data(static_cast<size_t>(fileSize));
+    if (!file.read(reinterpret_cast<char*>(data.data()), fileSize)) {
+        return false;
+    }
+
+    uint32_t magic = ReadU32LE(data.data());
+    uint32_t ver = ReadU32LE(data.data() + 4);
+    uint32_t count = ReadU32LE(data.data() + 8);
+    uint32_t comp = ReadU32LE(data.data() + 12);
+    if (magic != 0x19751120U || ver != 1U) return false;
+    if (16ULL + static_cast<uint64_t>(count) * 16ULL > data.size()) {
+        return false;
+    }
+
+    for (uint32_t i = 0; i < count; ++i) {
+        const uint8_t* entry = data.data() + 16 + static_cast<size_t>(i) * 16;
+        uint32_t noff = ReadU32LE(entry);
+        uint32_t doff = ReadU32LE(entry + 4);
+        uint32_t dsz = ReadU32LE(entry + 8);
+        uint32_t csz = ReadU32LE(entry + 12);
+        if (noff >= data.size()) continue;
+        size_t nameEnd = noff;
+        while (nameEnd < data.size() && data[nameEnd] != 0) ++nameEnd;
+        std::string name(reinterpret_cast<const char*>(data.data() + noff),
+                         nameEnd - noff);
+        const std::string suffix = "musicdb.xml";
+        if (name.size() < suffix.size() ||
+            ToLowerAscii(name.substr(name.size() - suffix.size())) != suffix) {
+            continue;
+        }
+        if (static_cast<uint64_t>(doff) + static_cast<uint64_t>(csz) >
+            data.size()) {
+            return false;
+        }
+        const uint8_t* src = data.data() + doff;
+        if (comp == 0 || csz == dsz) {
+            outXml.assign(reinterpret_cast<const char*>(src), dsz);
+            return true;
+        }
+        if (comp == 2) {
+            return DecompressKonamiLz77(src, csz, dsz, outXml);
+        }
+        return false;
+    }
+    return false;
+}
+
+static void AppendUtf8Codepoint(std::string& out, uint32_t cp) {
+    if (cp <= 0x7F) {
+        out.push_back(static_cast<char>(cp));
+    } else if (cp <= 0x7FF) {
+        out.push_back(static_cast<char>(0xC0 | ((cp >> 6) & 0x1F)));
+        out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+    } else if (cp <= 0xFFFF) {
+        out.push_back(static_cast<char>(0xE0 | ((cp >> 12) & 0x0F)));
+        out.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
+        out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+    } else if (cp <= 0x10FFFF) {
+        out.push_back(static_cast<char>(0xF0 | ((cp >> 18) & 0x07)));
+        out.push_back(static_cast<char>(0x80 | ((cp >> 12) & 0x3F)));
+        out.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
+        out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+    }
+}
+
+static std::string UnescapeXml(const std::string& s) {
+    std::string out;
+    out.reserve(s.size());
+    for (size_t i = 0; i < s.size(); ++i) {
+        if (s[i] != '&') {
+            out.push_back(s[i]);
+            continue;
+        }
+        size_t semi = s.find(';', i + 1);
+        if (semi == std::string::npos || semi - i > 12) {
+            out.push_back(s[i]);
+            continue;
+        }
+        std::string ent = s.substr(i + 1, semi - i - 1);
+        if (ent == "amp") {
+            out.push_back('&');
+        } else if (ent == "lt") {
+            out.push_back('<');
+        } else if (ent == "gt") {
+            out.push_back('>');
+        } else if (ent == "quot") {
+            out.push_back('"');
+        } else if (ent == "apos") {
+            out.push_back('\'');
+        } else if (ent.size() >= 2 && ent[0] == '#') {
+            uint32_t cp = 0;
+            bool ok = false;
+            if (ent[1] == 'x' || ent[1] == 'X') {
+                char* endp = nullptr;
+                unsigned long v = std::strtoul(ent.c_str() + 2, &endp, 16);
+                if (endp && *endp == '\0') {
+                    cp = static_cast<uint32_t>(v);
+                    ok = true;
+                }
+            } else {
+                char* endp = nullptr;
+                unsigned long v = std::strtoul(ent.c_str() + 1, &endp, 10);
+                if (endp && *endp == '\0') {
+                    cp = static_cast<uint32_t>(v);
+                    ok = true;
+                }
+            }
+            if (ok && cp > 0) {
+                AppendUtf8Codepoint(out, cp);
+            } else {
+                out.append(s, i, semi - i + 1);
+            }
+        } else {
+            out.append(s, i, semi - i + 1);
+        }
+        i = semi;
+    }
+    return out;
+}
+
+static std::string ExtractXmlTag(const std::string& block, const char* tag) {
+    std::string openPrefix = std::string("<") + tag;
+    std::string closeTag = std::string("</") + tag + ">";
+    size_t pos = 0;
+    while ((pos = block.find(openPrefix, pos)) != std::string::npos) {
+        size_t after = pos + openPrefix.size();
+        if (after < block.size() &&
+            (block[after] == '>' ||
+             std::isspace(static_cast<unsigned char>(block[after])))) {
+            size_t gt = block.find('>', after);
+            if (gt == std::string::npos) return std::string();
+            if (gt > after && block[gt - 1] == '/') return std::string();
+            size_t end = block.find(closeTag, gt + 1);
+            if (end == std::string::npos) return std::string();
+            return block.substr(gt + 1, end - (gt + 1));
+        }
+        pos = after;
+    }
+    return std::string();
+}
+
+static void ParseMusicDbXml(
+    const std::string& xml,
+    std::unordered_map<std::string, MusicDbEntry>& outMap) {
+    outMap.clear();
+    const std::string openMusic = "<music>";
+    const std::string closeMusic = "</music>";
+    size_t pos = 0;
+    while ((pos = xml.find(openMusic, pos)) != std::string::npos) {
+        size_t bodyStart = pos + openMusic.size();
+        size_t bodyEnd = xml.find(closeMusic, bodyStart);
+        if (bodyEnd == std::string::npos) break;
+        std::string block = xml.substr(bodyStart, bodyEnd - bodyStart);
+        pos = bodyEnd + closeMusic.size();
+
+        std::string basename = ExtractXmlTag(block, "basename");
+        if (basename.empty()) continue;
+
+        MusicDbEntry entry;
+        entry.title = UnescapeXml(ExtractXmlTag(block, "title"));
+        entry.artist = UnescapeXml(ExtractXmlTag(block, "artist"));
+
+        std::string diffStr = ExtractXmlTag(block, "diffLv");
+        if (!diffStr.empty()) {
+            std::istringstream iss(diffStr);
+            for (int k = 0; k < 10 && (iss >> entry.diffLv[k]); ++k) {
+            }
+        }
+        outMap[ToLowerAscii(basename)] = std::move(entry);
+    }
+}
+
+static bool LookupMusicDb(const fs::path& ssqPath, const std::string& stem,
+                          MusicDbEntry& outEntry) {
+    struct MusicDbCache {
+        fs::path path;
+        fs::file_time_type mtime{};
+        bool loaded = false;
+        std::unordered_map<std::string, MusicDbEntry> entries;
+    };
+    static MusicDbCache cache;
+
+    const fs::path dir = ssqPath.parent_path();
+    const char* candidates[] = {
+        "../../arc/startup.arc",
+        "../arc/startup.arc",
+        "../../gamedata/musicdb.xml",
+        "../gamedata/musicdb.xml",
+    };
+
+    fs::path foundPath;
+    fs::file_time_type foundMtime{};
+    for (const char* rel : candidates) {
+        std::error_code ec;
+        fs::path full = fs::weakly_canonical(dir / utf8ToPath(rel), ec);
+        if (ec) full = dir / utf8ToPath(rel);
+        ec.clear();
+        if (fs::is_regular_file(full, ec) && !ec) {
+            foundPath = full;
+            foundMtime = fs::last_write_time(full, ec);
+            if (ec) foundMtime = {};
+            break;
+        }
+    }
+    if (foundPath.empty()) return false;
+
+    if (!cache.loaded || cache.path != foundPath || cache.mtime != foundMtime) {
+        std::string xml;
+        bool ok = false;
+        if (ToLowerAscii(pathToUtf8(foundPath.extension())) == ".arc") {
+            ok = ExtractMusicDbXmlFromArc(foundPath, xml);
+        } else {
+            std::ifstream f(foundPath, std::ios::in | std::ios::binary);
+            if (f.is_open()) {
+                std::ostringstream oss;
+                oss << f.rdbuf();
+                xml = oss.str();
+                ok = !xml.empty();
+            }
+        }
+        cache.path = foundPath;
+        cache.mtime = foundMtime;
+        cache.entries.clear();
+        cache.loaded = true;
+        if (ok) {
+            ParseMusicDbXml(xml, cache.entries);
+        }
+    }
+
+    auto it = cache.entries.find(ToLowerAscii(stem));
+    if (it == cache.entries.end()) return false;
+    outEntry = it->second;
+    return true;
+}
+
+static int ChartDiffLvIndex(const Chart* chart) {
+    if (!chart || !chart->style) return -1;
+    int idx = -1;
+    switch (chart->difficulty) {
+        case DIFF_BEGINNER:
+            idx = 0;
+            break;
+        case DIFF_EASY:
+            idx = 1;
+            break;
+        case DIFF_MEDIUM:
+            idx = 2;
+            break;
+        case DIFF_HARD:
+            idx = 3;
+            break;
+        case DIFF_CHALLENGE:
+            idx = 4;
+            break;
+        default:
+            return -1;
+    }
+    if (chart->style->numCols == 8) {
+        idx += 5;
+    } else if (chart->style->numCols != 4) {
+        return -1;
+    }
+    return idx;
+}
+
 }  // anonymous namespace
 
 bool LoadSsq(fs::path path, Simfile* sim) {
@@ -524,8 +847,21 @@ bool LoadSsq(fs::path path, Simfile* sim) {
     }
 
     sim->format = SIM_SSQ;
-    sim->title = pathToUtf8(path.stem());
+    const std::string stem = pathToUtf8(path.stem());
+    sim->title = stem;
     sim->music = FindMatchingAudio(path);
+
+    MusicDbEntry meta;
+    if (LookupMusicDb(path, stem, meta)) {
+        if (!meta.title.empty()) sim->title = meta.title;
+        if (!meta.artist.empty()) sim->artist = meta.artist;
+        for (Chart* chart : sim->charts) {
+            int idx = ChartDiffLvIndex(chart);
+            if (idx >= 0 && idx < 10 && meta.diffLv[idx] > 0) {
+                chart->meter = meta.diffLv[idx];
+            }
+        }
+    }
 
     return true;
 }

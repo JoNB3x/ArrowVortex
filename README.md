@@ -1,10 +1,26 @@
-# ArrowVortex
+# ArrowVortex (DDR `.ssq` / `.xwb` Edition)
 
-ArrowVortex is a dance game simfile editor. It can be used to create or edit stepfiles for various rhythm games, such as StepMania, ITG, osu!, and other games which support DDR-style and/or PIU-style panel layouts.
+ArrowVortex is a dance game simfile editor. It can be used to create or edit stepfiles for various rhythm games, such as StepMania, ITG, osu!, Konami DanceDanceRevolution (`.ssq` + `.xwb`), and other games which support DDR-style and/or PIU-style panel layouts.
 
-This is a continuation of the original project by Bram 'Fietsemaker' van de Wetering. He has graciously allowed for the open sourcing of this code so that development can continue.
+This fork adds **native Konami DDR `.ssq` chart editing and `.xwb` audio playback** on top of [uvcat7/ArrowVortex](https://github.com/uvcat7/ArrowVortex), originally created by Bram 'Fietsemaker' van de Wetering.
+
+> **Ready-to-use Windows x64 builds:** Download `ArrowVortex-SSQ-win64.zip` from [GitHub Releases](https://github.com/JoNB3x/ArrowVortex/releases) — extract and run `ArrowVortex.exe`, no compilation needed.
 
 See the [About this project](#about-this-project) section below for more information about this repository.
+
+## DDR `.ssq` & `.xwb` Workflow
+
+1. **Open a `.ssq` directly from your game folder** (`data/mdb_apx/ssq/<stem>.ssq`):
+   - Automatically loads the matching audio track (`<stem>.xwb` in the same folder or `../../sound/win/dance/<stem>.xwb`, supporting both PCM and MS-ADPCM and picking the full song instead of the preview).
+   - Automatically reads song title, artist, and difficulty levels (`diffLv`) from `../../arc/startup.arc` (`musicdb.xml`, read-only — `startup.arc` is never modified).
+2. **Add or convert Shock Arrows:**
+   - Select any note(s) on a row and choose **`Notes → Convert → Notes → Shock Arrows`** (or press `Shift` + arrow key to place Mines manually). On Single charts with nothing selected, it places a Shock Arrow at the current cursor row.
+   - Rows overlapping an active hold/freeze on the same pad are automatically skipped to keep DDR happy.
+3. **Normal Quads stay safe:**
+   - When saving, any normal 4-panel quad (`0x0F` / `0xF0`) is automatically split by `+4` ticks (~1.6 ms) so DDR never misinterprets it as a Shock Arrow.
+4. **Save directly back to `.ssq` (`Ctrl+S`):**
+   - Writes only the `.ssq` file (no stray `.sm` files), with single-bit freeze tails and Chunk 1 tempo anchored to Chunk 2 `0x0402` for full DDR A3 compatibility.
+   - You can also open `.sm` / `.ssc` / `.dwi` / `.osu` charts and convert them to `.ssq` via `File → Save as...`.
 
 ## Features
 
