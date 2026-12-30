@@ -21,6 +21,7 @@
 #include <cstdint>
 #include <cstring>
 #include <fstream>
+#include <numeric>
 #include <string>
 #include <vector>
 
@@ -52,6 +53,15 @@ inline int32_t ReadI32LE(const uint8_t* p) {
 inline int TickToRow(int32_t tick) {
     return std::max(0, static_cast<int>(std::llround(static_cast<double>(tick) *
                                                      ROWS_PER_TICK)));
+}
+
+inline uint32_t RowToQuant(int row) {
+    int r = row % ROWS_PER_MEASURE;
+    if (r < 0) r += ROWS_PER_MEASURE;
+    int g = std::gcd(r, ROWS_PER_MEASURE);
+    int q = ROWS_PER_MEASURE / g;
+    if (q < 4) q = 4;
+    return static_cast<uint32_t>(std::min(q, ROWS_PER_MEASURE));
 }
 
 inline bool MapChartParam(uint16_t param, const char*& outStyleId,
@@ -331,7 +341,7 @@ static bool ParseStepChunk(Simfile* sim, uint16_t param, const uint8_t* pay,
         n.col = static_cast<uint32_t>(col);
         n.player = 0;
         n.type = type;
-        n.quant = 0;
+        n.quant = RowToQuant(row);
         parsed.push_back(n);
         if (type == NOTE_STEP_OR_HOLD && col >= 0 && col < 8) {
             openCol[col] = static_cast<int>(parsed.size() - 1);
@@ -351,6 +361,9 @@ static bool ParseStepChunk(Simfile* sim, uint16_t param, const uint8_t* pay,
                     if ((tailMask & (1U << c)) != 0 && openCol[c] >= 0) {
                         Note& head = parsed[static_cast<size_t>(openCol[c])];
                         head.endrow = std::max(head.row + 1, row);
+                        uint32_t tailQuant = RowToQuant(head.endrow);
+                        head.quant = std::min<uint32_t>(
+                            192U, std::lcm(head.quant, tailQuant));
                         openCol[c] = -1;
                     }
                 }
@@ -390,6 +403,25 @@ static bool ParseStepChunk(Simfile* sim, uint16_t param, const uint8_t* pay,
 
     std::sort(parsed.begin(), parsed.end(), LessThanRowCol<Note, Note>);
 
+    // Clamp rare overlapping holds and drop duplicate (row, col) entries
+    // caused by tick-to-row rounding so NoteList::sanitize keeps all notes.
+    int lastIdxByCol[8] = {-1, -1, -1, -1, -1, -1, -1, -1};
+    std::vector<Note> cleaned;
+    cleaned.reserve(parsed.size());
+    for (Note n : parsed) {
+        if (n.col >= static_cast<uint32_t>(numCols)) continue;
+        int prevIdx = lastIdxByCol[n.col];
+        if (prevIdx >= 0) {
+            Note& prev = cleaned[static_cast<size_t>(prevIdx)];
+            if (prev.row == n.row) continue;
+            if (prev.endrow >= n.row) {
+                prev.endrow = std::max(prev.row, n.row - 1);
+            }
+        }
+        lastIdxByCol[n.col] = static_cast<int>(cleaned.size());
+        cleaned.push_back(n);
+    }
+
     Chart* chart = new Chart;
     chart->difficulty = diff;
     chart->meter = 1;
@@ -398,7 +430,7 @@ static bool ParseStepChunk(Simfile* sim, uint16_t param, const uint8_t* pay,
         chart->style =
             gStyle->findStyle(chart->description(), numCols, 1, styleId);
     }
-    for (const Note& n : parsed) {
+    for (const Note& n : cleaned) {
         chart->notes.append(n);
     }
 
