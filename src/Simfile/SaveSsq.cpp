@@ -268,12 +268,19 @@ struct StepEntry {
     uint8_t tailSub = 0;
 };
 
+struct FreezeSpan {
+    int32_t startTick = 0;
+    int32_t endTick = 0;
+    int col = 0;
+};
+
 static std::vector<uint8_t> BuildStepChunk(const Chart* chart, int numCols,
                                            int& outQuadSplits,
+                                           int& outSkippedShockInFreeze,
                                            int32_t& ioLastTick) {
     std::map<int32_t, uint8_t> tapMasks;
     std::map<int32_t, uint8_t> mineMasks;
-    std::vector<std::pair<int32_t, int>> tailEvents;
+    std::vector<FreezeSpan> freezeSpans;
 
     for (const Note& n : chart->notes) {
         if (static_cast<int>(n.col) >= numCols) continue;
@@ -288,11 +295,24 @@ static std::vector<uint8_t> BuildStepChunk(const Chart* chart, int numCols,
             if (tk > ioLastTick) ioLastTick = tk;
             if (n.endrow > n.row) {
                 int32_t endTk = RowToTick(n.endrow);
-                tailEvents.emplace_back(endTk, static_cast<int>(n.col));
-                if (endTk > ioLastTick) ioLastTick = endTk;
+                if (endTk > tk) {
+                    freezeSpans.push_back({tk, endTk, static_cast<int>(n.col)});
+                    if (endTk > ioLastTick) ioLastTick = endTk;
+                }
             }
         }
     }
+
+    auto hasActiveFreezeOnPad = [&](int32_t tk, int padStart,
+                                    int padEnd) -> bool {
+        for (const FreezeSpan& sp : freezeSpans) {
+            if (sp.col >= padStart && sp.col < padEnd && sp.startTick <= tk &&
+                tk <= sp.endTick) {
+                return true;
+            }
+        }
+        return false;
+    };
 
     std::set<int32_t> allTicks;
     for (const auto& kv : tapMasks) allTicks.insert(kv.first);
@@ -307,6 +327,10 @@ static std::vector<uint8_t> BuildStepChunk(const Chart* chart, int numCols,
         uint8_t mine = mineMasks.count(tk) ? mineMasks[tk] : 0;
 
         if (numCols == 4) {
+            if (mine != 0 && hasActiveFreezeOnPad(tk, 0, 4)) {
+                mine = 0;
+                ++outSkippedShockInFreeze;
+            }
             if (mine != 0) {
                 tapEntries.push_back({tk, 0x0F, 0x00, 0x00});  // Shock Arrow
                 occupiedTicks.insert(tk);
@@ -328,6 +352,15 @@ static std::vector<uint8_t> BuildStepChunk(const Chart* chart, int numCols,
             uint8_t p2Tap = tap & 0xF0;
             uint8_t p1Mine = mine & 0x0F;
             uint8_t p2Mine = mine & 0xF0;
+
+            if (p1Mine != 0 && hasActiveFreezeOnPad(tk, 0, 4)) {
+                p1Mine = 0;
+                ++outSkippedShockInFreeze;
+            }
+            if (p2Mine != 0 && hasActiveFreezeOnPad(tk, 4, 8)) {
+                p2Mine = 0;
+                ++outSkippedShockInFreeze;
+            }
 
             // Emit pure 0x0F / 0xF0 / 0xFF shock bytes so every DDR engine
             // recognizes Shock Arrows cleanly even when paired with steps.
@@ -377,20 +410,33 @@ static std::vector<uint8_t> BuildStepChunk(const Chart* chart, int numCols,
         }
     }
 
-    // Zero-loss freeze tails: shift -64 ticks if colliding with a tap/shock.
-    std::map<int32_t, uint8_t> tailMap;
-    for (const auto& te : tailEvents) {
-        int32_t tk = te.first;
+    // Emit one single-bit freeze tail entry per column (matching stock Konami
+    // DDR .ssq files where multi-bit tail masks never appear). Shift -64 ticks
+    // if colliding with a tap/shock, while guaranteeing tailTick > startTick.
+    std::set<std::pair<int32_t, int>> emittedTails;
+    std::vector<StepEntry> tailEntries;
+    for (const FreezeSpan& sp : freezeSpans) {
+        int32_t tk = sp.endTick;
         if (occupiedTicks.find(tk) != occupiedTicks.end()) {
-            tk = std::max(0, tk - 64);
+            int32_t shifted = tk - 64;
+            if (shifted > sp.startTick) {
+                tk = shifted;
+            } else if (sp.endTick - 1 > sp.startTick) {
+                tk = sp.endTick - 1;
+            } else {
+                continue;
+            }
         }
-        tailMap[tk] |= static_cast<uint8_t>(1U << te.second);
+        if (emittedTails.insert({tk, sp.col}).second) {
+            tailEntries.push_back(
+                {tk, 0x00, static_cast<uint8_t>(1U << sp.col), 0x01});
+        }
     }
 
     std::vector<StepEntry> entries;
-    entries.reserve(tapEntries.size() + tailMap.size());
-    for (const auto& kv : tailMap) {
-        entries.push_back({kv.first, 0x00, kv.second, 0x01});
+    entries.reserve(tapEntries.size() + tailEntries.size());
+    for (const StepEntry& e : tailEntries) {
+        entries.push_back(e);
     }
     for (const StepEntry& e : tapEntries) {
         entries.push_back(e);
@@ -399,7 +445,11 @@ static std::vector<uint8_t> BuildStepChunk(const Chart* chart, int numCols,
     std::sort(entries.begin(), entries.end(),
               [](const StepEntry& a, const StepEntry& b) {
                   if (a.tick != b.tick) return a.tick < b.tick;
-                  return (a.note == 0 ? 0 : 1) < (b.note == 0 ? 0 : 1);
+                  int ta = (a.note == 0 ? 0 : 1);
+                  int tb = (b.note == 0 ? 0 : 1);
+                  if (ta != tb) return ta < tb;
+                  if (ta == 0) return a.tailMask < b.tailMask;
+                  return a.note < b.note;
               });
 
     std::vector<uint8_t> pay;
@@ -407,7 +457,7 @@ static std::vector<uint8_t> BuildStepChunk(const Chart* chart, int numCols,
     for (const StepEntry& e : entries) AppendI32LE(pay, e.tick);
     for (const StepEntry& e : entries) pay.push_back(e.note);
 
-    if (!tailMap.empty()) {
+    if (!tailEntries.empty()) {
         if ((pay.size() & 1U) != 0) pay.push_back(0);
         for (const StepEntry& e : entries) {
             if (e.note == 0) {
@@ -487,6 +537,7 @@ bool SaveSsq(const Simfile* sim, bool backup) {
     std::vector<std::pair<uint16_t, std::vector<uint8_t>>> stepChunks;
     std::set<uint16_t> writtenParams;
     int quadSplits = 0;
+    int skippedShockInFreeze = 0;
     int32_t lastNoteTick = 0;
 
     for (const Chart* chart : sim->charts) {
@@ -505,7 +556,8 @@ bool SaveSsq(const Simfile* sim, bool backup) {
         }
         writtenParams.insert(param);
         stepChunks.emplace_back(
-            param, BuildStepChunk(chart, numCols, quadSplits, lastNoteTick));
+            param, BuildStepChunk(chart, numCols, quadSplits,
+                                  skippedShockInFreeze, lastNoteTick));
     }
 
     if (quadSplits > 0) {
@@ -513,6 +565,12 @@ bool SaveSsq(const Simfile* sim, bool backup) {
             "SSQ: auto-split %d normal quad(s) (+4 ticks) to prevent Shock "
             "Arrow collision.",
             quadSplits);
+    }
+    if (skippedShockInFreeze > 0) {
+        HudWarning(
+            "SSQ: skipped %d Shock Arrow(s) overlapping active freeze arrow(s) "
+            "(DDR does not allow Shock Arrows during freezes).",
+            skippedShockInFreeze);
     }
 
     // Build Chunk 1 (Tempo) and Chunk 2 (Events).

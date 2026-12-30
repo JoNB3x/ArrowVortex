@@ -700,9 +700,19 @@ struct EditorImpl : public Editor, public InputHandler {
             return true;
         }
 
+        // Saving an SSQ file with Ctrl+S should not emit stray .sm/.ssc files
+        // alongside the game's SSQ folder.
+        SimFormat fmt = gSimfile->get()->format;
+        if (fmt == SIM_SSQ) {
+            if (!gSimfile->save(dir, file, SIM_SSQ)) {
+                HudError("Could not save %s", file.c_str());
+            }
+            gHistory->onFileSaved();
+            return true;
+        }
+
         // Saving multiple formats.
         std::vector<SimFormat> save = myDefaultSaveFormat;
-        SimFormat fmt = gSimfile->get()->format;
         if (fmt == SIM_NONE) {
             fmt = save[0];
         }
