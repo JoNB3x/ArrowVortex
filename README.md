@@ -7,6 +7,8 @@ This fork adds **native Konami DDR `.ssq` chart editing and `.xwb` audio playbac
 > **Ready-to-use Windows x64 builds:** Download `ArrowVortex-SSQ-win64.zip` from [GitHub Releases](https://github.com/JoNB3x/ArrowVortex/releases) — extract and run `ArrowVortex.exe`, no compilation needed.
 >
 > [![ArrowVortex DDR .ssq & .xwb Demo](https://youtube.com/vi/G4FEi86MTrk/maxresdefault.jpg)](https://www.youtube.com/watch?v=G4FEi86MTrk)
+>
+> [![DDR A3 Custom Song & SSQ 1000 ticks/s Demo](https://img.youtube.com/vi/LZue1AcFXkg/hqdefault.jpg)](https://www.youtube.com/watch?v=LZue1AcFXkg)
 
 
 See the [About this project](#about-this-project) section below for more information about this repository.
@@ -23,6 +25,7 @@ See the [About this project](#about-this-project) section below for more informa
    - When saving, any normal 4-panel quad (`0x0F` / `0xF0`) is automatically split by `+4` ticks (~1.6 ms) so DDR never misinterprets it as a Shock Arrow.
 4. **Save directly back to `.ssq` (`Ctrl+S`):**
    - Writes only the `.ssq` file (no stray `.sm` files), with single-bit freeze tails and Chunk 1 tempo anchored to Chunk 2 `0x0402` for full DDR A3 compatibility.
+   - New `.sm`/`.ssc` → `.ssq` conversions default to **`1000` ticks/s (`1 ms` precision, native Konami DDR A3 format)**, with stop-aware, zero-drift tempo reconstruction when loading `.ssq` files.
    - You can also open `.sm` / `.ssc` / `.dwi` / `.osu` charts and convert them to `.ssq` via `File → Save as...`.
 
 ## Features
