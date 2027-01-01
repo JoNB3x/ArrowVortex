@@ -125,18 +125,19 @@ inline bool MapChartParam(uint16_t param, const char*& outStyleId,
     }
 }
 
-static double MaxFrameError(const std::vector<int32_t>& ticks,
-                            const std::vector<int32_t>& frames, size_t start,
-                            size_t end, double bpm, double fps) {
+static double MaxFrameErrorFromSec(const std::vector<int32_t>& ticks,
+                                   const std::vector<int32_t>& frames,
+                                   size_t start, size_t end, double bpm,
+                                   double baseSec, double fps) {
     if (bpm <= 0.0) return 1e9;
     const double secPerTick = 60.0 / (bpm * TICKS_PER_BEAT);
-    const double baseFrame = static_cast<double>(frames[start]);
     const double baseTick = static_cast<double>(ticks[start]);
     double maxErr = 0.0;
     for (size_t k = start + 1; k <= end; ++k) {
-        double pred = baseFrame + (static_cast<double>(ticks[k]) - baseTick) *
-                                      secPerTick * fps;
-        double err = std::abs(pred - static_cast<double>(frames[k]));
+        double predSec =
+            baseSec + (static_cast<double>(ticks[k]) - baseTick) * secPerTick;
+        double err =
+            std::abs(predSec - static_cast<double>(frames[k]) / fps) * fps;
         if (err > maxErr) maxErr = err;
     }
     return maxErr;
@@ -144,13 +145,14 @@ static double MaxFrameError(const std::vector<int32_t>& ticks,
 
 static double ChooseCleanBpm(const std::vector<int32_t>& ticks,
                              const std::vector<int32_t>& frames, size_t start,
-                             size_t end, double rawBpm, double fps) {
-    const double snapTol = (fps >= 500.0) ? 1.0 : 0.6;
+                             size_t end, double rawBpm, double baseSec,
+                             double fps) {
+    const double snapTol = (fps >= 500.0) ? 0.6 : 0.55;
     const double scales[] = {1.0, 2.0, 10.0, 100.0, 1000.0};
     for (double scale : scales) {
         double cand = std::round(rawBpm * scale) / scale;
-        if (cand > 0.0 &&
-            MaxFrameError(ticks, frames, start, end, cand, fps) <= snapTol) {
+        if (cand > 0.0 && MaxFrameErrorFromSec(ticks, frames, start, end, cand,
+                                               baseSec, fps) <= snapTol) {
             return cand;
         }
     }
@@ -174,27 +176,17 @@ static void ParseTempoChunk(Simfile* sim, const uint8_t* pay, size_t payLen,
         frames[i] = ReadI32LE(pay + 4 + count * 4 + i * 4);
     }
 
-    // Compute initial offset so beat 0 maps accurately to frames[0] / fps.
-    if (ticks[0] == 0) {
-        sim->tempo->offset = -static_cast<double>(frames[0]) / fps;
-    } else {
-        double firstBpm = static_cast<double>(SIM_DEFAULT_BPM);
-        for (uint32_t i = 0; i + 1 < count; ++i) {
-            int64_t dt = static_cast<int64_t>(ticks[i + 1]) - ticks[i];
-            int64_t df = static_cast<int64_t>(frames[i + 1]) - frames[i];
-            if (dt > 0 && df > 0) {
-                firstBpm = (static_cast<double>(dt) / TICKS_PER_BEAT) * 60.0 /
-                           (static_cast<double>(df) / fps);
-                break;
-            }
-        }
-        double secAtTick0 = (static_cast<double>(frames[0]) / fps) -
-                            (static_cast<double>(ticks[0]) / TICKS_PER_BEAT) *
-                                (60.0 / firstBpm);
-        sim->tempo->offset = -secAtTick0;
+    // Track exact cumulative reconstructed time so rounding residuals never
+    // drift.
+    double curSec = static_cast<double>(frames[0]) / fps;
+    const bool deferOffset = (ticks[0] > 0);
+    bool offsetSet = false;
+    if (!deferOffset) {
+        sim->tempo->offset = -curSec;
+        offsetSet = true;
     }
 
-    const double maxErrFrames = (fps >= 500.0) ? 1.5 : 1.0;
+    const double keepTol = (fps >= 500.0) ? 1.0 : 0.75;
     bool hasBpm = false;
     double lastBpm = 0.0;
     int lastStopRow = -1;
@@ -216,7 +208,11 @@ static void ParseTempoChunk(Simfile* sim, const uint8_t* pay, size_t payLen,
         if (dt == 0) {
             if (df > 0) {
                 int stopRow = TickToRow(ticks[i]);
-                double dur = static_cast<double>(df) / fps;
+                double targetAfter = static_cast<double>(frames[i + 1]) / fps;
+                double dur = targetAfter - curSec;
+                if (dur <= 0.0) {
+                    dur = static_cast<double>(df) / fps;
+                }
                 if (lastStopRow == stopRow) {
                     accStopSec += dur;
                 } else {
@@ -224,6 +220,7 @@ static void ParseTempoChunk(Simfile* sim, const uint8_t* pay, size_t payLen,
                     lastStopRow = stopRow;
                     accStopSec = dur;
                 }
+                curSec += dur;
             }
             ++i;
             continue;
@@ -235,13 +232,42 @@ static void ParseTempoChunk(Simfile* sim, const uint8_t* pay, size_t payLen,
             continue;
         }
 
+        // First, check if keeping lastBpm fits the next segment(s) within
+        // tolerance.
+        if (hasBpm) {
+            size_t kEnd = i;
+            while (kEnd + 1 < count) {
+                int64_t nextDt =
+                    static_cast<int64_t>(ticks[kEnd + 1]) - ticks[kEnd];
+                int64_t nextDf =
+                    static_cast<int64_t>(frames[kEnd + 1]) - frames[kEnd];
+                if (nextDt <= 0 || nextDf <= 0) break;
+                if (MaxFrameErrorFromSec(ticks, frames, i, kEnd + 1, lastBpm,
+                                         curSec, fps) <= keepTol) {
+                    ++kEnd;
+                } else {
+                    break;
+                }
+            }
+            if (kEnd > i) {
+                curSec += static_cast<double>(ticks[kEnd] - ticks[i]) *
+                          (60.0 / (lastBpm * TICKS_PER_BEAT));
+                i = kEnd;
+                continue;
+            }
+        }
+
+        // Start a new BPM run anchored at curSec.
         size_t runStart = i;
         size_t runEnd = i + 1;
-        double runBpm =
-            (static_cast<double>(ticks[runEnd] - ticks[runStart]) /
-             TICKS_PER_BEAT) *
-            60.0 /
-            (static_cast<double>(frames[runEnd] - frames[runStart]) / fps);
+        double segDur = static_cast<double>(frames[runEnd]) / fps - curSec;
+        if (segDur <= 1e-6) {
+            segDur =
+                static_cast<double>(frames[runEnd] - frames[runStart]) / fps;
+        }
+        double runBpm = (static_cast<double>(ticks[runEnd] - ticks[runStart]) /
+                         TICKS_PER_BEAT) *
+                        60.0 / segDur;
 
         while (runEnd + 1 < count) {
             int64_t nextDt =
@@ -251,14 +277,14 @@ static void ParseTempoChunk(Simfile* sim, const uint8_t* pay, size_t payLen,
             if (nextDt <= 0 || nextDf <= 0) break;
 
             size_t candEnd = runEnd + 1;
-            double totalTicks =
-                static_cast<double>(ticks[candEnd] - ticks[runStart]);
-            double totalFrames =
-                static_cast<double>(frames[candEnd] - frames[runStart]);
+            double totDur = static_cast<double>(frames[candEnd]) / fps - curSec;
+            if (totDur <= 1e-6) break;
             double candBpm =
-                (totalTicks / TICKS_PER_BEAT) * 60.0 / (totalFrames / fps);
-            if (MaxFrameError(ticks, frames, runStart, candEnd, candBpm, fps) <=
-                maxErrFrames) {
+                (static_cast<double>(ticks[candEnd] - ticks[runStart]) /
+                 TICKS_PER_BEAT) *
+                60.0 / totDur;
+            if (MaxFrameErrorFromSec(ticks, frames, runStart, candEnd, candBpm,
+                                     curSec, fps) <= keepTol) {
                 runEnd = candEnd;
                 runBpm = candBpm;
             } else {
@@ -266,10 +292,63 @@ static void ParseTempoChunk(Simfile* sim, const uint8_t* pay, size_t payLen,
             }
         }
 
-        double chosenBpm =
-            ChooseCleanBpm(ticks, frames, runStart, runEnd, runBpm, fps);
+        double chosenBpm = ChooseCleanBpm(ticks, frames, runStart, runEnd,
+                                          runBpm, curSec, fps);
+
+        // Peek across a trailing #STOP to see if a clean BPM fits both sides.
+        if (runEnd + 2 < count && ticks[runEnd + 1] == ticks[runEnd] &&
+            ticks[runEnd + 2] > ticks[runEnd + 1]) {
+            int64_t stopDf =
+                static_cast<int64_t>(frames[runEnd + 1]) - frames[runEnd];
+            int64_t postDt =
+                static_cast<int64_t>(ticks[runEnd + 2]) - ticks[runEnd + 1];
+            int64_t postDf =
+                static_cast<int64_t>(frames[runEnd + 2]) - frames[runEnd + 1];
+            if (stopDf > 0 && postDt > 0 && postDf > 0) {
+                double totBeats =
+                    static_cast<double>((ticks[runEnd] - ticks[runStart]) +
+                                        postDt) /
+                    TICKS_PER_BEAT;
+                double totSecNoStop =
+                    (static_cast<double>(frames[runEnd + 2]) / fps - curSec) -
+                    (static_cast<double>(stopDf) / fps);
+                if (totSecNoStop > 1e-6) {
+                    double jointRaw = totBeats * 60.0 / totSecNoStop;
+                    const double jointScales[] = {1.0, 2.0, 10.0, 100.0};
+                    for (double scale : jointScales) {
+                        double cand = std::round(jointRaw * scale) / scale;
+                        if (cand <= 0.0) continue;
+                        double e1 = MaxFrameErrorFromSec(
+                            ticks, frames, runStart, runEnd, cand, curSec, fps);
+                        double afterStopSec =
+                            static_cast<double>(frames[runEnd + 1]) / fps;
+                        double predPost =
+                            afterStopSec +
+                            (static_cast<double>(postDt) / TICKS_PER_BEAT) *
+                                (60.0 / cand);
+                        double e2 =
+                            std::abs(predPost -
+                                     static_cast<double>(frames[runEnd + 2]) /
+                                         fps) *
+                            fps;
+                        if (e1 <= keepTol && e2 <= keepTol) {
+                            chosenBpm = cand;
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+
         int row = TickToRow(ticks[runStart]);
         if (!hasBpm) {
+            if (!offsetSet) {
+                double secAtTick0 =
+                    curSec - (static_cast<double>(ticks[0]) / TICKS_PER_BEAT) *
+                                 (60.0 / chosenBpm);
+                sim->tempo->offset = -secAtTick0;
+                offsetSet = true;
+            }
             if (row > 0) {
                 sim->tempo->segments->append(BpmChange(0, chosenBpm));
             }
@@ -281,11 +360,19 @@ static void ParseTempoChunk(Simfile* sim, const uint8_t* pay, size_t payLen,
             lastBpm = chosenBpm;
         }
 
+        curSec += static_cast<double>(ticks[runEnd] - ticks[runStart]) *
+                  (60.0 / (chosenBpm * TICKS_PER_BEAT));
         i = runEnd;
     }
 
     flushStop();
 
+    if (!offsetSet) {
+        double secAtTick0 =
+            curSec - (static_cast<double>(ticks[0]) / TICKS_PER_BEAT) *
+                         (60.0 / static_cast<double>(SIM_DEFAULT_BPM));
+        sim->tempo->offset = -secAtTick0;
+    }
     if (!hasBpm) {
         sim->tempo->segments->append(
             BpmChange(0, static_cast<double>(SIM_DEFAULT_BPM)));

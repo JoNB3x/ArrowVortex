@@ -115,13 +115,13 @@ struct TempoKnot {
 };
 
 struct TempoTimeline {
-    uint16_t fps = 150;
+    uint16_t fps = 1000;
     double firstBpm = static_cast<double>(SIM_DEFAULT_BPM);
     double lastBpm = static_cast<double>(SIM_DEFAULT_BPM);
     std::vector<TempoKnot> knots;
 
     explicit TempoTimeline(const Simfile* sim) {
-        fps = (sim->ssqFps > 0) ? sim->ssqFps : 150;
+        fps = (sim->ssqFps > 0) ? sim->ssqFps : 1000;
 
         std::map<int, double> bpmMap;
         for (auto it = sim->tempo->segments->begin<BpmChange>(),
